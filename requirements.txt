@@ -5,3 +5,4 @@ scikit-learn
 pandas
 edge-tts
 google-genai
+streamlit-mic-recorder
