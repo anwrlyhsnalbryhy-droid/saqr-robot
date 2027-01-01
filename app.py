@@ -9,9 +9,10 @@ import asyncio
 import pandas as pd
 import os
 import io
+import hashlib
 
 st.set_page_config(page_title="صقر روبوت - اليمن", page_icon="🤖")
-st.title("🤖 صقر روبوت (سوالف باللهجة اليمنية)")
+st.title("🤖 صقر روبوت (المحادثة التلقائية)")
 
 # 1. مفتاح Gemini API
 api_key = st.sidebar.text_input("أدخل مفتاح Gemini API:", type="password")
@@ -42,7 +43,20 @@ def load_and_train_brain():
 
 movement_brain, memory_df = load_and_train_brain()
 
-# 4. دالة نطق الروبوت بالصوت اليمني الرسمي
+# 4. ذاكرة المحادثات الدائمة
+CHAT_FILE = "chat_log.csv"
+
+def load_chat_history():
+    if os.path.exists(CHAT_FILE):
+        return pd.read_csv(CHAT_FILE).to_dict("records")
+    return []
+
+def save_chat_message(role, text):
+    history = load_chat_history()
+    history.append({"role": role, "text": text})
+    pd.DataFrame(history).to_csv(CHAT_FILE, index=False)
+
+# 5. دالة نطق الروبوت بالصوت اليمني الرسمي
 async def generate_voice(text):
     communicate = edge_tts.Communicate(text, "ar-YE-SalehNeural")
     audio_fp = io.BytesIO()
@@ -70,11 +84,7 @@ def speak_yemeni(text):
         except Exception as e:
             st.warning(f"تعذر تشغيل الصوت: {e}")
 
-# 5. ذاكرة المحادثة الطويلة
-if "chat_history" not in st.session_state:
-    st.session_state["chat_history"] = []
-
-st.write("YOLO: ✅ | Brain: ✅ | الصوت اليمني: ✅")
+st.write("YOLO: ✅ | Brain: ✅ | الصوت التلقائي: ✅")
 
 # قسم الكاميرا
 uploaded_file = st.file_uploader("ارفع صورة من كاميرا الروبوت (اختياري):", type=["jpg", "png", "jpeg"])
@@ -92,57 +102,85 @@ with st.expander("📡 إعدادات المسافة والسرعة"):
     distance = st.slider("المسافة أمام الروبوت (سم):", 5, 100, 50)
     speed = st.slider("سرعة الروبوت:", 10, 100, 30)
 
-# قسم المحادثة الصوتية
-st.subheader("🎙️ اسولف مع صقر روبوت")
-voice_input = st.audio_input("اضغط على الميكروفون وتكلم بصوتك:")
-text_input = st.text_input("أو اكتب سالفتك أو سؤالك هنا:")
+# قسم المحادثة الصوتية التلقائية
+st.subheader("🎙️ اسولف مع صقر (تلقائي بدون زر إرسال)")
+auto_mode = st.toggle("تفعيل الرد التلقائي الفوري بعد التسجيل", value=True)
+voice_input = st.audio_input("اضغط على الميكروفون وتكلم بصوتك (سيرد صقر تلقائياً بعد إيقاف التسجيل):")
+text_input = st.text_input("أو اكتب سالفتك هنا:")
+manual_send = st.button("إرسال النص") if text_input else False
 
-if st.button("إرسال / رد يا صقر"):
-    if not api_key:
-        st.warning("⚠️ حط مفتاح Gemini API في القائمة الجانبية (السهم > أعلى اليسار) عشان أقدر أسمعك وأسولف معك.")
-    elif not voice_input and not text_input:
-        st.warning("سجّل صوتك أو اكتب شي أولاً يا خبير.")
+# منع تكرار إرسال نفس التسجيل الصوتي مرتين
+if "last_audio_hash" not in st.session_state:
+    st.session_state["last_audio_hash"] = ""
+
+should_process = False
+audio_bytes = None
+
+if voice_input and auto_mode:
+    audio_bytes = voice_input.getvalue()
+    current_hash = hashlib.md5(audio_bytes).hexdigest()
+    if current_hash != st.session_state["last_audio_hash"]:
+        st.session_state["last_audio_hash"] = current_hash
+        should_process = True
+elif manual_send and text_input:
+    should_process = True
+
+if should_process:
+    if not api_key and not (text_input and any(w in text_input for w in ["معلمك", "مخترعك", "برمجك", "صنعك"])):
+        st.warning("⚠️ حط مفتاح Gemini API في القائمة الجانبية (السهم >> أعلى اليسار) عشان أقدر أسمعك وأرد تلقائياً.")
     else:
         decision = int(movement_brain.predict([[distance, speed]])[0])
         st.session_state["last_state"] = (distance, speed, decision)
         safety_status = "الطريق سالك وآمن للتحرك" if decision == 1 else "خطر! الطريق مسدود أو السرعة عالية، لازم أوقف"
         
-        try:
-            client = genai.Client(api_key=api_key)
-            history_text = "\n".join(st.session_state["chat_history"][-10:])
-            system_instruction = (
-                f"أنت روبوت ذكي ومساعد اسمك 'صقر' من اليمن (صنعاء). "
-                f"شخصيتك اجتماعية جداً، تحب الكلام والسوالف، وتشرح كل شيء بالتفصيل وبأسلوب ممتع ومفيد. "
-                f"تحدث باللهجة اليمنية البيضاء الواضحة والمحببة (استخدم كلمات مثل: أبشر، من عيوني، يا خبير، ذلحين، ماشي حالك، تمام، حاضرين، إيش تشتي، يا سلام عليك، والله شوف). "
-                f"مهم جداً: اكتب ردك بشكل مفصل وطويل نوعاً ما (فقرة أو فقرتين) بدون أي رموز أو علامات نجمية، وضع التشكيل الخفيف على الكلمات اليمنية لكي ينطقها قارئ الصوت بوضوح تام وبدون أخطاء. "
-                f"حالة الطريق أمامك الآن: {safety_status}. "
-                f"الأشياء التي تراها بكاميرتك الآن: {detected_items}. "
-                f"سجل المحادثة السابقة:\n{history_text}\n"
-                f"استمع لصوت المستخدم أو اقرأ رسالته، وسولف معه وجاوبه بالتفصيل باللهجة اليمنية."
-            )
-            
-            contents = [system_instruction]
-            if voice_input:
-                audio_bytes = voice_input.read()
-                contents.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"))
-            else:
-                contents.append(text_input)
-                
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=contents
-            )
-            reply = response.text.replace("*", "")
-            
-            user_msg = "(رسالة صوتية)" if voice_input else text_input
-            st.session_state["chat_history"].append(f"المستخدم: {user_msg}")
-            st.session_state["chat_history"].append(f"صقر: {reply}")
-            
+        creator_reply = "مُعَلِّمِي وَمُخْتَرِعِي هُوَ المُهَنْدِسُ أَنْوَر، هُوَ اللَّي بَرْمَجَنِي وَعَلَّمَنِي كِيف أَشُوف وَأَسْمَع وَأَسُولِف مَعَ النَّاس، وَكُلَّ يَوْم يَزِيد يَدَرِّبَنِي عَشَان أَصِير أَذْكَى وَأَفْضَل!"
+        
+        if text_input and any(w in text_input for w in ["معلمك", "مخترعك", "برمجك", "صنعك"]):
+            reply = creator_reply
+            save_chat_message("أنت", text_input)
+            save_chat_message("صقر", reply)
             st.success(f"🤖 صقر: {reply}")
             speak_yemeni(reply)
-            
-        except Exception as e:
-            st.error(f"حصلت مشكلة في الاتصال: {e}")
+        else:
+            with st.spinner("صقر يسمعك ويفكر..."):
+                try:
+                    client = genai.Client(api_key=api_key)
+                    past_chats = load_chat_history()[-10:]
+                    history_text = "\n".join([f"{m['role']}: {m['text']}" for m in past_chats])
+                    
+                    system_instruction = (
+                        f"أنت روبوت ذكي ومساعد اسمك 'صقر' من اليمن (صنعاء). "
+                        f"شخصيتك اجتماعية جداً، تحب الكلام والسوالف، وتشرح كل شيء بالتفصيل وبأسلوب ممتع ومفيد. "
+                        f"تحدث باللهجة اليمنية البيضاء الواضحة والمحببة (استخدم كلمات مثل: أبشر، من عيوني، يا خبير، ذلحين، ماشي حالك، تمام، حاضرين، إيش تشتي، يا سلام عليك، والله شوف). "
+                        f"قاعدة صارمة ومهمة جداً: لا تذكر اسم معلمك أو مخترعك نهائياً في أي محادثة عادية، ولكن فقط إذا سألك المستخدم صراحة عن معلمه أو مخترعه أو من برمجه أو من صنعه، فأجب بهذا النص بالحرف الواحد دون زيادة أو نقصان: '{creator_reply}'. "
+                        f"في بقية الأسئلة العادية، اكتب ردك بشكل مفصل وطويل نوعاً ما (فقرة أو فقرتين) بدون أي رموز أو علامات نجمية، وضع التشكيل الخفيف على الكلمات اليمنية لكي ينطقها قارئ الصوت بوضوح تام. "
+                        f"حالة الطريق أمامك الآن: {safety_status}. "
+                        f"الأشياء التي تراها بكاميرتك الآن: {detected_items}. "
+                        f"سجل المحادثات السابقة:\n{history_text}\n"
+                        f"استمع لصوت المستخدم أو اقرأ رسالته، وسولف معه وجاوبه بالتفصيل باللهجة اليمنية."
+                    )
+                    
+                    contents = [system_instruction]
+                    if audio_bytes:
+                        contents.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"))
+                    else:
+                        contents.append(text_input)
+                        
+                    response = client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=contents
+                    )
+                    reply = response.text.replace("*", "")
+                    
+                    user_msg = "🎙️ (رسالة صوتية)" if audio_bytes else text_input
+                    save_chat_message("أنت", user_msg)
+                    save_chat_message("صقر", reply)
+                    
+                    st.success(f"🤖 صقر: {reply}")
+                    speak_yemeni(reply)
+                    
+                except Exception as e:
+                    st.error(f"حصلت مشكلة في الاتصال: {e}")
 
 # زر تصحيح قرار الحركة (التعلم المستمر)
 if "last_state" in st.session_state:
@@ -154,3 +192,16 @@ if "last_state" in st.session_state:
         updated_df.to_csv(MEMORY_FILE, index=False)
         st.success("✅ تمام يا خبير، حفظت المعلومة الجديدة وبنتبه المرة الجاية!")
         st.rerun()
+
+# عرض سجل المحادثات الدائمة
+st.divider()
+with st.expander("📜 سجل السوالف والمحادثات المحفوظة"):
+    saved_chats = load_chat_history()
+    if saved_chats:
+        for chat in reversed(saved_chats):
+            st.write(f"**{chat['role']}:** {chat['text']}")
+        if st.button("🗑️ مسح سجل المحادثات"):
+            os.remove(CHAT_FILE)
+            st.rerun()
+    else:
+        st.caption("لا توجد محادثات محفوظة بعد.")
