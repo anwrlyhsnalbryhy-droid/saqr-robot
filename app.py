@@ -164,7 +164,7 @@ def process_interaction(is_voice=False, audio_bytes=None, user_text=""):
                 contents.append(user_text)
                 
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=contents
             )
             reply = response.text.replace("*", "")
