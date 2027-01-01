@@ -17,7 +17,22 @@ if img_file:
 
 txt = st.text_input("أدخل أمراً للروبوت:")
 if st.button("إرسال") and txt:
-    with open("robot_brain.pkl", "rb") as f:
-        brain = pickle.load(f)
-    st.success(f"تم تحميل الدماغ ({type(brain).__name__}) | الأمر: {txt}")
-
+    brain = None
+    for loader in ["joblib", "pickle", "torch"]:
+        try:
+            if loader == "joblib":
+                import joblib
+                brain = joblib.load("robot_brain.pkl")
+            elif loader == "pickle":
+                with open("robot_brain.pkl", "rb") as f:
+                    brain = pickle.load(f)
+            elif loader == "torch":
+                import torch
+                brain = torch.load("robot_brain.pkl", map_location="cpu", weights_only=False)
+            break
+        except Exception:
+            continue
+    if brain is not None:
+        st.success(f"تم تحميل الدماغ بنجاح ({type(brain).__name__}) | الأمر: {txt}")
+    else:
+        st.warning(f"تعذر فك تشفير ملف الدماغ تلقائياً، لكن الأمر وصل: {txt}")
