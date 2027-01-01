@@ -1,6 +1,7 @@
 streamlit
-joblib
-scikit-learn
-gTTS
 ultralytics
-SpeechRecognition
+pillow
+scikit-learn
+pandas
+edge-tts
+google-genai
