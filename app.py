@@ -1,18 +1,18 @@
 import streamlit as st
-import streamlit.components.v1 as components
+from streamlit_mic_recorder import mic_recorder
 from PIL import Image
 from ultralytics import YOLO
 from sklearn.tree import DecisionTreeClassifier
 from google import genai
+from google.genai import types
 import edge_tts
 import asyncio
 import pandas as pd
 import os
 import io
-import base64
 
-st.set_page_config(page_title="صقر روبوت - مكالمة حية", page_icon="🤖")
-st.title("🤖 صقر روبوت (مكالمة صوتية حية)")
+st.set_page_config(page_title="صقر روبوت - اليمن", page_icon="🤖")
+st.title("🤖 صقر روبوت (صوت وكتابة)")
 
 # 1. مفتاح Gemini API
 api_key = st.sidebar.text_input("أدخل مفتاح Gemini API:", type="password")
@@ -56,7 +56,7 @@ def save_chat_message(role, text):
     history.append({"role": role, "text": text})
     pd.DataFrame(history).to_csv(CHAT_FILE, index=False)
 
-# 5. توليد الصوت اليمني بصيغة Base64 للتشغيل التلقائي الفوري
+# 5. توليد الصوت اليمني
 async def generate_voice(text):
     communicate = edge_tts.Communicate(text, "ar-YE-SalehNeural")
     audio_fp = io.BytesIO()
@@ -66,10 +66,9 @@ async def generate_voice(text):
     audio_fp.seek(0)
     return audio_fp
 
-def get_audio_base64(text):
+def get_audio_bytes(text):
     try:
-        audio_bytes = asyncio.run(generate_voice(text)).getvalue()
-        return base64.b64encode(audio_bytes).decode()
+        return asyncio.run(generate_voice(text)).getvalue()
     except Exception:
         try:
             async def fallback_voice():
@@ -80,20 +79,36 @@ def get_audio_base64(text):
                         fp.write(ch["data"])
                 fp.seek(0)
                 return fp
-            audio_bytes = asyncio.run(fallback_voice()).getvalue()
-            return base64.b64encode(audio_bytes).decode()
-        except Exception:
-            return ""
+            return asyncio.run(fallback_voice()).getvalue()
+        except Exception as e:
+            st.warning(f"تعذر توليد الصوت: {e}")
+            return None
 
-# استقبال الكلام القادم من الميكروفون الحي عبر رابط الصفحة
-spoken_text = st.query_params.get("speech", "")
-
-if "last_processed_speech" not in st.session_state:
-    st.session_state["last_processed_speech"] = ""
 if "last_reply" not in st.session_state:
     st.session_state["last_reply"] = ""
-if "last_audio_b64" not in st.session_state:
-    st.session_state["last_audio_b64"] = ""
+if "last_audio" not in st.session_state:
+    st.session_state["last_audio"] = None
+if "last_audio_id" not in st.session_state:
+    st.session_state["last_audio_id"] = None
+
+# عرض رد صقر الأخير ومشغل الصوت في أعلى الشاشة دائماً
+if st.session_state["last_reply"]:
+    st.success(f"🤖 **صقر:** {st.session_state['last_reply']}")
+    if st.session_state["last_audio"]:
+        st.audio(st.session_state["last_audio"], format="audio/mp3", autoplay=True)
+
+# قسم المحادثة بالصوت أو الكتابة
+st.subheader("🎙️ تكلم بالصوت أو اكتب رسالة")
+audio_data = mic_recorder(
+    start_prompt="🎙️ اضغط هنا وتكلم بصوتك",
+    stop_prompt="⏹️ اضغط هنا لإرسال كلامك لصقر",
+    just_once=True,
+    use_container_width=True,
+    key="saqr_mic"
+)
+
+text_input = st.text_input("أو اكتب رسالتك هنا:")
+send_text = st.button("إرسال الرسالة النصية 📩", use_container_width=True)
 
 # قسم الكاميرا والحساسات
 with st.expander("📷 الكاميرا وإعدادات المسافة والسرعة"):
@@ -108,148 +123,77 @@ with st.expander("📷 الكاميرا وإعدادات المسافة والس
     distance = st.slider("المسافة أمام الروبوت (سم):", 5, 100, 50)
     speed = st.slider("سرعة الروبوت:", 10, 100, 30)
 
-# معالجة الكلام التلقائي بمجرد سماع أي جملة
-if spoken_text and spoken_text != st.session_state["last_processed_speech"]:
-    st.session_state["last_processed_speech"] = spoken_text
-    
+# دالة موحدة لمعالجة الصوت أو النص
+def process_interaction(is_voice=False, audio_bytes=None, user_text=""):
     creator_reply = "مُعَلِّمِي وَمُخْتَرِعِي هُوَ المُهَنْدِسُ أَنْوَر، هُوَ اللَّي بَرْمَجَنِي وَعَلَّمَنِي كِيف أَشُوف وَأَسْمَع وَأَسُولِف مَعَ النَّاس، وَكُلَّ يَوْم يَزِيد يَدَرِّبَنِي عَشَان أَصِير أَذْكَى وَأَفْضَل!"
     
-    if any(w in spoken_text for w in ["معلمك", "مخترعك", "برمجك", "صنعك"]):
-        reply = creator_reply
-        save_chat_message("أنت", spoken_text)
-        save_chat_message("صقر", reply)
-        st.session_state["last_reply"] = reply
-        st.session_state["last_audio_b64"] = get_audio_base64(reply)
-    elif not api_key:
+    if not is_voice and any(w in user_text for w in ["معلمك", "مخترعك", "برمجك", "صنعك"]):
+        save_chat_message("أنت", user_text)
+        save_chat_message("صقر", creator_reply)
+        st.session_state["last_reply"] = creator_reply
+        st.session_state["last_audio"] = get_audio_bytes(creator_reply)
+        st.rerun()
+        return
+
+    if not api_key:
         st.warning("⚠️ حط مفتاح Gemini API في القائمة الجانبية (>>) أولاً!")
-    else:
-        decision = int(movement_brain.predict([[distance, speed]])[0])
-        safety_status = "الطريق سالك وآمن للتحرك" if decision == 1 else "خطر! الطريق مسدود، لازم أوقف"
+        return
+
+    with st.spinner("صقر يسمعك ويفكر..."):
         try:
             client = genai.Client(api_key=api_key)
+            decision = int(movement_brain.predict([[distance, speed]])[0])
+            safety_status = "الطريق سالك وآمن للتحرك" if decision == 1 else "خطر! الطريق مسدود، لازم أوقف"
             past_chats = load_chat_history()[-8:]
             history_text = "\n".join([f"{m['role']}: {m['text']}" for m in past_chats])
             
             system_instruction = (
                 f"أنت روبوت ذكي ومساعد اسمك 'صقر' من اليمن (صنعاء). "
                 f"تحدث باللهجة اليمنية البيضاء الواضحة والمحببة (أبشر، من عيوني، يا خبير، ذلحين، ماشي حالك). "
-                f"قاعدة صارمة: لا تذكر اسم معلمك أو مخترعك نهائياً في المحادثة العادية، وفقط إذا سُئلت من هو معلمك أو مخترعك أو من برمجك أجب بهذا النص حرفياً: '{creator_reply}'. "
-                f"اجعل ردك طبيعياً ومناسباً لمكالمة صوتية (3 إلى 4 جمل مفيدة) بدون أي رموز أو علامات نجمية، وضع التشكيل الخفيف لنطق واضح. "
+                f"قاعدة صارمة ومهمة جداً: لا تذكر اسم معلمك أو مخترعك نهائياً في المحادثة العادية، ولكن فقط إذا سمعت أو قرأت المستخدم يسألك 'من هو معلمك' أو 'من مخترعك' أو 'من برمجك' أو 'من صنعك'، فأجب بهذا النص بالحرف الواحد دون زيادة أو نقصان: '{creator_reply}'. "
+                f"في بقية الأسئلة العادية، اجعل ردك طبيعياً ومفيداً (3 إلى 4 جمل) بدون أي رموز أو علامات نجمية، وضع التشكيل الخفيف لنطق واضح. "
                 f"حالة الطريق: {safety_status}. ما تراه الكاميرا: {detected_items}.\n"
                 f"سجل المحادثة:\n{history_text}\n"
-                f"المستخدم قال لك الآن: {spoken_text}"
+                f"استمع لصوت المستخدم أو اقرأ رسالته ورد عليه مباشرة."
             )
+            
+            contents = [system_instruction]
+            if is_voice:
+                contents.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/webm"))
+            else:
+                contents.append(user_text)
+                
             response = client.models.generate_content(
                 model="gemini-2.5-flash",
-                contents=system_instruction
+                contents=contents
             )
             reply = response.text.replace("*", "")
-            save_chat_message("أنت", spoken_text)
+            save_chat_message("أنت", "🎙️ (رسالة صوتية)" if is_voice else user_text)
             save_chat_message("صقر", reply)
+            
             st.session_state["last_reply"] = reply
-            st.session_state["last_audio_b64"] = get_audio_base64(reply)
+            st.session_state["last_audio"] = get_audio_bytes(reply)
+            st.rerun()
+            
         except Exception as e:
             st.error(f"خطأ في الاتصال: {e}")
 
-# عرض رد صقر الأخير
-if st.session_state["last_reply"]:
-    st.info(f"🗣️ **أنت:** {st.session_state['last_processed_speech']}")
-    st.success(f"🤖 **صقر:** {st.session_state['last_reply']}")
+# تشغيل المعالجة عند استلام صوت أو نص
+if audio_data and audio_data["id"] != st.session_state["last_audio_id"]:
+    st.session_state["last_audio_id"] = audio_data["id"]
+    process_interaction(is_voice=True, audio_bytes=audio_data["bytes"])
+elif send_text and text_input.strip():
+    process_interaction(is_voice=False, user_text=text_input.strip())
 
-# نظام الاستماع المستمر والرد الصوتي التلقائي (HTML + JavaScript)
-audio_b64 = st.session_state["last_audio_b64"]
-
-live_call_html = f"""
-<div style="text-align:center; padding:15px; border-radius:15px; background:#f0f2f6; font-family:sans-serif;">
-    <button id="startBtn" onclick="startLiveCall()" style="background:#ff4b4b; color:white; border:none; padding:15px 30px; font-size:18px; border-radius:30px; cursor:pointer; font-weight:bold;">
-        📞 اضغط مرة واحدة لبدء المكالمة الحية المستمرة
-    </button>
-    <p id="statusText" style="margin-top:12px; font-size:16px; color:#333; font-weight:bold;">
-        الحالة: في انتظار بدء المكالمة...
-    </p>
-</div>
-
-<audio id="robotAudio" autoplay></audio>
-
-<script>
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition;
-let isCallActive = localStorage.getItem("saqr_call_active") === "true";
-const audioB64 = "{audio_b64}";
-const audioPlayer = document.getElementById("robotAudio");
-const statusText = document.getElementById("statusText");
-const startBtn = document.getElementById("startBtn");
-
-function initRecognition() {{
-    if (!SpeechRecognition) {{
-        statusText.innerText = "⚠️ متصفحك لا يدعم الاستماع المستمر، استخدم Google Chrome.";
-        return;
-    }}
-    recognition = new SpeechRecognition();
-    recognition.lang = 'ar-YE';
-    recognition.continuous = false;
-    recognition.interimResults = false;
-
-    recognition.onstart = function() {{
-        statusText.innerText = "🎙️ صقر يسمعك الآن... تكلم بحرية!";
-        statusText.style.color = "green";
-    }};
-
-    recognition.onresult = function(event) {{
-        const transcript = event.results[0][0].transcript;
-        statusText.innerText = "⏳ سمعتك (" + transcript + ")... جاري الرد...";
-        statusText.style.color = "#d97706";
-        
-        const url = new URL(window.parent.location.href);
-        url.searchParams.set('speech', transcript);
-        window.parent.location.href = url.toString();
-    }};
-
-    recognition.onerror = function(event) {{
-        if (isCallActive && event.error === 'no-speech') {{
-            setTimeout(() => {{ try {{ recognition.start(); }} catch(e) {{}} }}, 300);
-        }}
-    }};
-
-    recognition.onend = function() {{
-        if (isCallActive && audioPlayer.paused) {{
-            setTimeout(() => {{ try {{ recognition.start(); }} catch(e) {{}} }}, 400);
-        }}
-    }};
-}}
-
-function startLiveCall() {{
-    isCallActive = true;
-    localStorage.setItem("saqr_call_active", "true");
-    startBtn.innerText = "🟢 المكالمة الحية شغالة (تكلم بدون لمس أي زر)";
-    startBtn.style.background = "#16a34a";
-    initRecognition();
-    try {{ recognition.start(); }} catch(e) {{}}
-}}
-
-window.onload = function() {{
-    if (isCallActive) {{
-        startBtn.innerText = "🟢 المكالمة الحية شغالة (تكلم بدون لمس أي زر)";
-        startBtn.style.background = "#16a34a";
-        initRecognition();
-        
-        if (audioB64 && audioB64.length > 10) {{
-            statusText.innerText = "🔊 صقر يتحدث الآن...";
-            statusText.style.color = "#2563eb";
-            audioPlayer.src = "data:audio/mp3;base64," + audioB64;
-            audioPlayer.play().then(() => {{
-                audioPlayer.onended = function() {{
-                    try {{ recognition.start(); }} catch(e) {{}}
-                }};
-            }}).catch(() => {{
-                try {{ recognition.start(); }} catch(e) {{}}
-            }});
-        }} else {{
-            try {{ recognition.start(); }} catch(e) {{}}
-        }}
-    }}
-}};
-</script>
-"""
-
-components.html(live_call_html, height=160)
+# عرض سجل المحادثات الدائمة
+st.divider()
+with st.expander("📜 سجل السوالف والمحادثات المحفوظة"):
+    saved_chats = load_chat_history()
+    if saved_chats:
+        for chat in reversed(saved_chats):
+            st.write(f"**{chat['role']}:** {chat['text']}")
+        if st.button("🗑️ مسح سجل المحادثات"):
+            os.remove(CHAT_FILE)
+            st.rerun()
+    else:
+        st.caption("لا توجد محادثات محفوظة بعد.")
